@@ -1,0 +1,392 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8"/>
+<meta name="viewport" content="width=device-width,initial-scale=1.0"/>
+<title>SqueekPulse — Generative Art Powered by Squeektoshi</title>
+<meta name="description" content="A mesmerizing generative art experience driven by real-time hamster wheel data from SqueekChain."/>
+<style>
+*,*::before,*::after{box-sizing:border-box;margin:0;padding:0}
+:root{--bg:#06060b;--accent:#f5a623;--accent2:#e8573a;--green:#22c55e;--dim:#555;--text:#ccc}
+@import url('https://fonts.googleapis.com/css2?family=Space+Mono:wght@400;700&display=swap');
+body{background:var(--bg);color:var(--text);font-family:'Space Mono',monospace;overflow:hidden;height:100vh;width:100vw;cursor:crosshair}
+canvas{position:fixed;inset:0;z-index:0}
+
+/* HUD overlay */
+.hud{position:fixed;z-index:10;pointer-events:none}
+.hud-top{top:16px;left:16px;right:16px;display:flex;justify-content:space-between;align-items:flex-start}
+.hud-bottom{bottom:16px;left:16px;right:16px;display:flex;justify-content:space-between;align-items:flex-end}
+
+.brand{display:flex;align-items:center;gap:8px}
+.brand h1{font-size:1.1rem;font-weight:700;background:linear-gradient(135deg,var(--accent),var(--accent2));-webkit-background-clip:text;-webkit-text-fill-color:transparent;background-clip:text}
+.brand .dot{width:8px;height:8px;border-radius:50%;background:var(--green);animation:blink 1.5s ease-in-out infinite}
+@keyframes blink{0%,100%{opacity:1}50%{opacity:.3}}
+
+.status-pill{font-size:.65rem;padding:4px 10px;border-radius:12px;background:rgba(255,255,255,.05);border:1px solid rgba(255,255,255,.08);backdrop-filter:blur(8px);color:var(--dim);letter-spacing:.5px;text-transform:uppercase}
+.status-pill.running{color:var(--green);border-color:rgba(34,197,94,.2);background:rgba(34,197,94,.06)}
+
+.metric{display:flex;flex-direction:column;align-items:flex-end;gap:2px}
+.metric .label{font-size:.55rem;color:var(--dim);text-transform:uppercase;letter-spacing:1px}
+.metric .val{font-size:.85rem;font-weight:700;color:var(--text);font-variant-numeric:tabular-nums}
+
+.metrics-row{display:flex;gap:20px}
+
+.block-info{display:flex;flex-direction:column;gap:2px}
+.block-info .label{font-size:.55rem;color:var(--dim);text-transform:uppercase;letter-spacing:1px}
+.block-bar{width:120px;height:4px;background:rgba(255,255,255,.06);border-radius:2px;overflow:hidden}
+.block-fill{height:100%;border-radius:2px;background:linear-gradient(90deg,var(--accent),var(--accent2));transition:width .8s ease}
+
+.mode-hint{font-size:.55rem;color:var(--dim);letter-spacing:.5px;pointer-events:auto;cursor:pointer;user-select:none;padding:4px 10px;border-radius:12px;background:rgba(255,255,255,.03);border:1px solid rgba(255,255,255,.06);transition:all .2s}
+.mode-hint:hover{background:rgba(245,166,35,.08);border-color:rgba(245,166,35,.2);color:var(--accent)}
+
+.footer-link{font-size:.55rem;color:var(--dim);text-decoration:none;letter-spacing:.5px}
+.footer-link:hover{color:var(--accent)}
+
+@media(max-width:600px){
+  .brand h1{font-size:.85rem}
+  .metrics-row{gap:12px}
+  .metric .val{font-size:.7rem}
+  .block-bar{width:80px}
+}
+</style>
+</head>
+<body>
+<canvas id="c"></canvas>
+
+<!-- Top HUD -->
+<div class="hud hud-top">
+  <div>
+    <div class="brand">
+      <span class="dot" id="liveDot"></span>
+      <h1>SqueekPulse</h1>
+    </div>
+    <div class="status-pill" id="statusPill">Connecting…</div>
+  </div>
+  <div class="metrics-row">
+    <div class="metric"><span class="label">RPM</span><span class="val" id="mRpm">—</span></div>
+    <div class="metric"><span class="label">Speed</span><span class="val" id="mSpeed">—</span></div>
+    <div class="metric"><span class="label">Work</span><span class="val" id="mWork">—</span></div>
+  </div>
+</div>
+
+<!-- Bottom HUD -->
+<div class="hud hud-bottom">
+  <div>
+    <div class="block-info">
+      <span class="label">Block #<span id="blockH">—</span> — <span id="blockPct">0</span>%</span>
+      <div class="block-bar"><div class="block-fill" id="blockFill" style="width:0%"></div></div>
+    </div>
+    <div style="margin-top:6px">
+      <span class="mode-hint" id="modeBtn" onclick="nextMode()">Mode: Nebula ↻</span>
+    </div>
+  </div>
+  <div style="text-align:right">
+    <div class="metric" style="margin-bottom:4px"><span class="label">$SQK Minted</span><span class="val" id="mSqk">—</span></div>
+    <a class="footer-link" href="https://squeekchain.com/genesis/code" target="_blank">Built for SqueekChain Genesis</a>
+  </div>
+</div>
+
+<script>
+/* ═══════════════════════════════════════════
+   SqueekPulse — Generative Art Engine
+   Powered by live SqueekChain API data
+   ═══════════════════════════════════════════ */
+
+const API = 'https://api.squeekchain.com';
+const POLL = 15000;
+
+// ── Canvas setup ──
+const cvs = document.getElementById('c');
+const ctx = cvs.getContext('2d');
+let W, H, cx, cy;
+function resize() {
+  W = cvs.width = innerWidth * devicePixelRatio;
+  H = cvs.height = innerHeight * devicePixelRatio;
+  cx = W / 2; cy = H / 2;
+  ctx.scale(devicePixelRatio, devicePixelRatio);
+  W /= devicePixelRatio; H /= devicePixelRatio;
+  cx = W / 2; cy = H / 2;
+}
+resize();
+addEventListener('resize', () => { resize(); });
+
+// ── State ──
+let rpm = 0, speed = 0, work = 0, blockPct = 0, isRunning = false;
+let targetRpm = 0, targetSpeed = 0;
+let mouseX = cx, mouseY = cy;
+let mode = 0;
+const modes = ['Nebula', 'Vortex', 'Rain', 'Pulse'];
+
+addEventListener('mousemove', e => { mouseX = e.clientX; mouseY = e.clientY; });
+addEventListener('touchmove', e => { mouseX = e.touches[0].clientX; mouseY = e.touches[0].clientY; }, { passive: true });
+
+function nextMode() {
+  mode = (mode + 1) % modes.length;
+  document.getElementById('modeBtn').textContent = `Mode: ${modes[mode]} ↻`;
+  particles.length = 0;
+}
+
+// ── Particle System ──
+const particles = [];
+const MAX_P = 600;
+
+class Particle {
+  constructor(x, y, vx, vy, life, size, hue, alpha) {
+    this.x = x; this.y = y;
+    this.vx = vx; this.vy = vy;
+    this.life = life; this.maxLife = life;
+    this.size = size; this.hue = hue; this.alpha = alpha;
+    this.decay = 1 / life;
+  }
+  update(dt) {
+    this.x += this.vx * dt;
+    this.y += this.vy * dt;
+    this.life -= dt;
+    // gravity toward center when idle
+    if (!isRunning) {
+      this.vx += (cx - this.x) * 0.0002 * dt;
+      this.vy += (cy - this.y) * 0.0002 * dt;
+    }
+    this.vx *= 0.999;
+    this.vy *= 0.999;
+  }
+  draw() {
+    const t = Math.max(0, this.life / this.maxLife);
+    const a = this.alpha * t;
+    const s = this.size * (0.3 + 0.7 * t);
+    ctx.beginPath();
+    ctx.arc(this.x, this.y, s, 0, Math.PI * 2);
+    ctx.fillStyle = `hsla(${this.hue}, 80%, 60%, ${a})`;
+    ctx.fill();
+    // glow
+    if (s > 1.5) {
+      ctx.beginPath();
+      ctx.arc(this.x, this.y, s * 2.5, 0, Math.PI * 2);
+      ctx.fillStyle = `hsla(${this.hue}, 90%, 50%, ${a * 0.1})`;
+      ctx.fill();
+    }
+  }
+}
+
+// ── Spawn functions per mode ──
+function spawnNebula(count) {
+  for (let i = 0; i < count; i++) {
+    const angle = Math.random() * Math.PI * 2;
+    const dist = 20 + Math.random() * 80;
+    const spd = (rpm * 0.3 + 0.5) * (0.5 + Math.random());
+    particles.push(new Particle(
+      cx + Math.cos(angle) * dist,
+      cy + Math.sin(angle) * dist,
+      Math.cos(angle) * spd * (0.5 + Math.random()),
+      Math.sin(angle) * spd * (0.5 + Math.random()),
+      120 + Math.random() * 200,
+      1 + Math.random() * 3,
+      30 + Math.random() * 20 + (blockPct * 0.5), // orange -> red hue shift with block progress
+      0.4 + Math.random() * 0.5
+    ));
+  }
+}
+
+function spawnVortex(count) {
+  for (let i = 0; i < count; i++) {
+    const angle = Math.random() * Math.PI * 2;
+    const dist = 50 + Math.random() * 200;
+    const tangent = angle + Math.PI / 2;
+    const spd = (rpm * 0.5 + 0.3) * (0.8 + Math.random() * 0.4);
+    particles.push(new Particle(
+      cx + Math.cos(angle) * dist,
+      cy + Math.sin(angle) * dist,
+      Math.cos(tangent) * spd + (Math.random() - 0.5) * 0.3,
+      Math.sin(tangent) * spd + (Math.random() - 0.5) * 0.3,
+      150 + Math.random() * 250,
+      0.8 + Math.random() * 2.5,
+      200 + Math.random() * 40 + (speed * 10), // blue-purple hue
+      0.3 + Math.random() * 0.6
+    ));
+  }
+}
+
+function spawnRain(count) {
+  for (let i = 0; i < count; i++) {
+    particles.push(new Particle(
+      Math.random() * W,
+      -10,
+      (Math.random() - 0.5) * 0.3,
+      0.5 + rpm * 0.2 + Math.random() * 0.5,
+      200 + Math.random() * 300,
+      0.5 + Math.random() * 1.5,
+      140 + Math.random() * 30, // green-teal
+      0.3 + Math.random() * 0.5
+    ));
+  }
+}
+
+function spawnPulse(count) {
+  const t = performance.now() * 0.001;
+  const pulseAngle = t * (0.5 + rpm * 0.1);
+  for (let i = 0; i < count; i++) {
+    const a = pulseAngle + (i / count) * Math.PI * 2;
+    const r = 5 + rpm * 3;
+    particles.push(new Particle(
+      cx + Math.cos(a) * r,
+      cy + Math.sin(a) * r,
+      Math.cos(a) * (0.5 + rpm * 0.2),
+      Math.sin(a) * (0.5 + rpm * 0.2),
+      100 + Math.random() * 150,
+      1 + Math.random() * 2,
+      350 + Math.random() * 30, // pink-red
+      0.5 + Math.random() * 0.4
+    ));
+  }
+}
+
+const spawners = [spawnNebula, spawnVortex, spawnRain, spawnPulse];
+
+// ── Core ring (always visible) ──
+function drawCoreRing(t) {
+  const baseR = 30 + Math.sin(t * 0.5) * 5;
+  const energy = rpm * 0.3;
+  const rings = 3;
+  for (let r = 0; r < rings; r++) {
+    const radius = baseR + r * (15 + energy * 5);
+    const alpha = (0.08 - r * 0.02) + energy * 0.02;
+    ctx.beginPath();
+    ctx.arc(cx, cy, radius, 0, Math.PI * 2);
+    ctx.strokeStyle = `hsla(30, 80%, 55%, ${Math.max(0.02, alpha)})`;
+    ctx.lineWidth = 1 + energy * 0.5;
+    ctx.stroke();
+  }
+  // center dot
+  const coreAlpha = 0.3 + Math.sin(t * 2) * 0.1 + energy * 0.3;
+  const grad = ctx.createRadialGradient(cx, cy, 0, cx, cy, 15 + energy * 10);
+  grad.addColorStop(0, `hsla(35, 90%, 60%, ${coreAlpha})`);
+  grad.addColorStop(1, `hsla(35, 90%, 60%, 0)`);
+  ctx.beginPath();
+  ctx.arc(cx, cy, 15 + energy * 10, 0, Math.PI * 2);
+  ctx.fillStyle = grad;
+  ctx.fill();
+}
+
+// ── Mouse attractor ──
+function drawMouseGlow() {
+  const grad = ctx.createRadialGradient(mouseX, mouseY, 0, mouseX, mouseY, 60);
+  grad.addColorStop(0, 'hsla(35, 80%, 55%, 0.04)');
+  grad.addColorStop(1, 'hsla(35, 80%, 55%, 0)');
+  ctx.beginPath();
+  ctx.arc(mouseX, mouseY, 60, 0, Math.PI * 2);
+  ctx.fillStyle = grad;
+  ctx.fill();
+}
+
+// ── Connection lines between nearby particles ──
+function drawConnections() {
+  const maxDist = 80;
+  const len = Math.min(particles.length, 200);
+  for (let i = 0; i < len; i++) {
+    for (let j = i + 1; j < len; j++) {
+      const dx = particles[i].x - particles[j].x;
+      const dy = particles[i].y - particles[j].y;
+      const d = dx * dx + dy * dy;
+      if (d < maxDist * maxDist) {
+        const alpha = (1 - Math.sqrt(d) / maxDist) * 0.06;
+        ctx.beginPath();
+        ctx.moveTo(particles[i].x, particles[i].y);
+        ctx.lineTo(particles[j].x, particles[j].y);
+        ctx.strokeStyle = `hsla(35, 60%, 50%, ${alpha})`;
+        ctx.lineWidth = 0.5;
+        ctx.stroke();
+      }
+    }
+  }
+}
+
+// ── Main render loop ──
+let last = performance.now();
+function frame(now) {
+  const dt = Math.min(now - last, 50);
+  last = now;
+  const t = now * 0.001;
+
+  // Smooth interpolation
+  rpm += (targetRpm - rpm) * 0.02;
+  speed += (targetSpeed - speed) * 0.02;
+
+  // Clear with trail effect
+  ctx.fillStyle = isRunning ? 'rgba(6,6,11,0.06)' : 'rgba(6,6,11,0.04)';
+  ctx.fillRect(0, 0, W, H);
+
+  // Spawn particles
+  const spawnRate = isRunning ? Math.ceil(2 + rpm * 0.5) : 1;
+  if (particles.length < MAX_P && Math.random() < (isRunning ? 0.8 : 0.15)) {
+    spawners[mode](spawnRate);
+  }
+
+  // Update & draw particles
+  for (let i = particles.length - 1; i >= 0; i--) {
+    particles[i].update(dt * 0.06);
+    if (particles[i].life <= 0 || particles[i].x < -50 || particles[i].x > W + 50 || particles[i].y > H + 50) {
+      particles.splice(i, 1);
+    } else {
+      particles[i].draw();
+    }
+  }
+
+  // Draw connections (only in Nebula & Vortex)
+  if (mode <= 1) drawConnections();
+
+  // Core ring
+  drawCoreRing(t);
+
+  // Mouse glow
+  drawMouseGlow();
+
+  requestAnimationFrame(frame);
+}
+requestAnimationFrame(frame);
+
+// ── API Polling ──
+async function poll() {
+  try {
+    const [status, economy] = await Promise.all([
+      fetch(`${API}/v1/status`).then(r => r.json()).catch(() => null),
+      fetch(`${API}/v1/economy/state`).then(r => r.json()).catch(() => null)
+    ]);
+
+    if (status) {
+      const m = status.measurement || {};
+      targetRpm = m.rpmMilli ? m.rpmMilli / 1000 : 0;
+      targetSpeed = m.speedMmPerSecond ? m.speedMmPerSecond / 1000 : 0;
+      work = m.cumulativeWorkUnits || 0;
+      isRunning = m.coreStatus === 'MINING' || targetRpm > 0;
+
+      const pill = document.getElementById('statusPill');
+      pill.textContent = isRunning ? '● Squeektoshi is running!' : '○ Idle — Squeektoshi is resting';
+      pill.className = isRunning ? 'status-pill running' : 'status-pill';
+      document.getElementById('liveDot').style.background = isRunning ? 'var(--green)' : 'var(--dim)';
+
+      document.getElementById('mRpm').textContent = targetRpm.toFixed(1);
+      document.getElementById('mSpeed').textContent = targetSpeed.toFixed(2) + ' m/s';
+      document.getElementById('mWork').textContent = work.toLocaleString();
+
+      const b = status.builder?.anchor || {};
+      const pct = b.blockProgress ? (b.blockProgress / 1e9 * 100) : 0;
+      blockPct = pct;
+      document.getElementById('blockH').textContent = b.blockHeight?.toLocaleString() || '—';
+      document.getElementById('blockPct').textContent = pct.toFixed(1);
+      document.getElementById('blockFill').style.width = pct + '%';
+    }
+
+    if (economy?.supply) {
+      const minted = economy.supply.circulating || '—';
+      document.getElementById('mSqk').textContent = minted;
+    }
+  } catch (e) {
+    console.warn('Poll error:', e);
+  }
+}
+
+poll();
+setInterval(poll, POLL);
+</script>
+</body>
+</html>
